@@ -54,8 +54,59 @@ describe('RenewalsService', () => {
 		assert.deepEqual(response.results.user, { id: 'u1' });
 		assert.notEqual(response.results.renewal, renewal);
 
-		assert.equal((await service.renew('c', renewal)).success, false);
 		assert.equal((await service.renew('c', response.results.renewal)).success, true);
+	});
+
+	it('revokes the whole sign-in when a used key is presented again', async () => {
+		const stolen = await issue();
+		const first = (await service.renew('c', stolen)).results.renewal;
+		const second = (await service.renew('c', first)).results.renewal;
+
+		assert.equal((await service.renew('c', stolen)).success, false);
+		assert.equal((await service.renew('c', second)).success, false);
+		assert.equal((await service.renew('c', first)).success, false);
+	});
+
+	it('leaves other sign-ins of the same user alone', async () => {
+		const stolen = await issue();
+		const other = await issue();
+		await service.renew('c', stolen);
+		assert.equal((await service.renew('c', stolen)).success, false);
+		assert.equal((await service.renew('c', other)).success, true);
+	});
+
+	it('keeps the family across renewals, and the used key until it would have expired', async () => {
+		const renewal = await issue();
+		const [ id ] = renewal.split('.');
+		const next = (await service.renew('c', renewal)).results.renewal;
+		const [ nextId ] = next.split('.');
+
+		assert.equal(records.get(id).used, true);
+		assert.equal(records.get(nextId).family, id);
+	});
+
+	it('does not count a forged secret for a used key as reuse', async () => {
+		const renewal = await issue();
+		const [ id ] = renewal.split('.');
+		const next = (await service.renew('c', renewal)).results.renewal;
+		assert.equal((await service.renew('c', `${id}.${'0'.repeat(64)}`)).success, false);
+		assert.equal((await service.renew('c', next)).success, true);
+	});
+
+	it('revokes the sign-in when signing out with a used key', async () => {
+		const renewal = await issue();
+		const next = (await service.renew('c', renewal)).results.renewal;
+		assert.equal((await service.revoke('c', renewal)).success, true);
+		assert.equal((await service.renew('c', next)).success, false);
+	});
+
+	it('refuses the revocation record itself as a key', async () => {
+		const renewal = await issue();
+		await service.renew('c', renewal);
+		await service.renew('c', renewal);
+		const marker = [ ...records.values() ].find(record => record.revoked);
+		assert.ok(marker);
+		assert.equal((await service.renew('c', `${marker.id}.${'0'.repeat(64)}`)).success, false);
 	});
 
 	it('lets only one of two renewals with the same key through', async () => {
@@ -100,6 +151,101 @@ describe('RenewalsService', () => {
 		const [ id ] = renewal.split('.');
 		await service.revoke('c', `${id}.${'f'.repeat(64)}`);
 		assert.equal((await service.renew('c', renewal)).success, true);
+	});
+
+	it('answers a renewal again when the same client presents the used key within the grace window', async () => {
+		const renewal = await issue();
+		const lost = (await service.renew('c', renewal, 'browser')).results.renewal;
+
+		const again = await service.renew('c', renewal, 'browser');
+		assert.equal(again.success, true);
+		assert.deepEqual(again.results.user, { id: 'u1' });
+		assert.notEqual(again.results.renewal, lost);
+		assert.equal([ ...records.values() ].some(record => record.revoked), false);
+
+		const next = await service.renew('c', again.results.renewal, 'browser');
+		assert.equal(next.success, true);
+		assert.equal((await service.renew('c', next.results.renewal, 'browser')).success, true);
+	});
+
+	it('answers a second lost renewal within the grace window too', async () => {
+		const renewal = await issue();
+		await service.renew('c', renewal, 'browser');
+		await service.renew('c', renewal, 'browser');
+		const third = await service.renew('c', renewal, 'browser');
+		assert.equal(third.success, true);
+		assert.equal((await service.renew('c', third.results.renewal, 'browser')).success, true);
+	});
+
+	it('revokes the sign-in when the successor retired by a renewal within the grace window is used', async () => {
+		const renewal = await issue();
+		const retired = (await service.renew('c', renewal, 'browser')).results.renewal;
+		const kept = (await service.renew('c', renewal, 'browser')).results.renewal;
+
+		assert.equal((await service.renew('c', retired, 'browser')).success, false);
+		assert.equal((await service.renew('c', kept, 'browser')).success, false);
+	});
+
+	it('revokes the sign-in when a used key is presented again after the grace window', async () => {
+		const renewal = await issue();
+		const [ id ] = renewal.split('.');
+		const next = (await service.renew('c', renewal, 'browser')).results.renewal;
+		records.get(id).usedAt = new Date(Date.now() - (121 * 1000));
+
+		assert.equal((await service.renew('c', renewal, 'browser')).success, false);
+		assert.equal((await service.renew('c', next, 'browser')).success, false);
+	});
+
+	it('revokes the sign-in when a used key is presented again within the grace window after its successor was used', async () => {
+		const renewal = await issue();
+		const next = (await service.renew('c', renewal, 'browser')).results.renewal;
+		const after = (await service.renew('c', next, 'browser')).results.renewal;
+
+		assert.equal((await service.renew('c', renewal, 'browser')).success, false);
+		assert.equal((await service.renew('c', after, 'browser')).success, false);
+	});
+
+	it('revokes the sign-in when another client presents the used key within the grace window', async () => {
+		const renewal = await issue();
+		const next = (await service.renew('c', renewal, 'browser')).results.renewal;
+
+		assert.equal((await service.renew('c', renewal, 'elsewhere')).success, false);
+		assert.equal((await service.renew('c', next, 'browser')).success, false);
+	});
+
+	it('has no grace window when auth.renewal.graceSeconds is 0', async () => {
+		service = Object.assign(setup(RenewalsService, { 'auth.renewal.graceSeconds': 0 }), {
+			_repositoryRenewals: service._repositoryRenewals,
+			_repositoryUsers: service._repositoryUsers,
+			_serviceAccounts: service._serviceAccounts
+		});
+		const renewal = await issue();
+		const [ id ] = renewal.split('.');
+		await service.renew('c', renewal, 'browser');
+		records.get(id).usedAt = new Date(Date.now() - 1);
+		assert.equal((await service.renew('c', renewal, 'browser')).success, false);
+	});
+
+	it('does not retire the successor when the renewal within the grace window cannot issue a key', async () => {
+		const renewal = await issue();
+		const next = (await service.renew('c', renewal, 'browser')).results.renewal;
+		const create = service._repositoryRenewals.create;
+		const [ nextId ] = next.split('.');
+		service._repositoryRenewals.create = async (correlationId, record) => ((record.id === nextId) ? create(correlationId, record) : { success: false });
+
+		assert.equal((await service.renew('c', renewal, 'browser')).success, false);
+		service._repositoryRenewals.create = create;
+		assert.equal((await service.renew('c', next, 'browser')).success, true);
+	});
+
+	it('keeps an unused key when its renewal cannot issue the next one', async () => {
+		const renewal = await issue();
+		const create = service._repositoryRenewals.create;
+		service._repositoryRenewals.create = async (correlationId, record) => (record.hash && !record.used && (record.id !== renewal.split('.')[0]) ? { success: false } : create(correlationId, record));
+
+		assert.equal((await service.renew('c', renewal, 'browser')).success, false);
+		service._repositoryRenewals.create = create;
+		assert.equal((await service.renew('c', renewal, 'browser')).success, true);
 	});
 
 	it('keeps a key for auth.renewal.days', async () => {

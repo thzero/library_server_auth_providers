@@ -52,17 +52,61 @@ The pairing client library is [@thzero/library_client_auth_providers](https://gi
 
 ## Renewals
 
-A browser sign-in gets a renewal key beside its login token. Before the token expires, or on a later visit after it has, the browser trades the key for a new token and a new key; signing out deletes it. Each key works once: a renewal replaces it, so a copied key stops working as soon as either copy is used. A key unused for `auth.renewal.days` (30 by default) expires.
+A browser sign-in gets a renewal key beside its login token. Before the token expires, or on a later visit after it has, the browser trades the key for a new token and a new key; signing out deletes it. Each key works once: a renewal replaces it. A used key presented again means it was copied, so every key of that sign-in (its family) is revoked, including the one the other copy renewed to. A key unused for `auth.renewal.days` (30 by default) expires.
+
+The one exception is a lost answer: the server renewed, but the browser never got the new key (a dropped connection, its timeout) and tries again with the one it has. A used key presented again by the same client within `auth.renewal.graceSeconds` (120 by default; `0` turns it off) of its use, while the key it was traded for is still unused, is traded again. That earlier successor is retired, so presenting it later revokes the sign-in like any used key. Outside the window, from another client, or once the successor has been used, it is reuse and revokes the sign-in. The client is what the app passes as `renew`'s `client` (the browser's User-Agent, say); only its hash is kept, and without one there is no grace. The default covers the client library's 30 second timeout followed by its retry a minute later.
 
 | Method | What it does |
 | --- | --- |
 | `issue(correlationId, user)` | A new key: `{ renewal, renewalExpiresAt }`. |
-| `renew(correlationId, renewal)` | `{ user, renewal, renewalExpiresAt }`, the user followed through `mergedInto`; the old key stops working. Refuses a key that's unknown, used, expired or forged. |
-| `revoke(correlationId, renewal)` | Deletes the key. Succeeds whether or not it was known. |
+| `renew(correlationId, renewal, client)` | `{ user, renewal, renewalExpiresAt }`, the user followed through `mergedInto`; the old key stops working. Refuses a key that's unknown, used, expired, forged or of a revoked sign-in; a used key also revokes its sign-in, unless the grace window above applies. |
+| `revoke(correlationId, renewal)` | Deletes the key (revokes its sign-in when the key was already used). Succeeds whether or not it was known. |
 
 A key is `<id>.<secret>`; only a SHA-256 hash of the secret is stored. The app issues the login token itself: it adds `issue`'s answer to a browser sign-in (in its `_signIn`), and answers `renew` with a new token for the user. A game client that signs in again on every start doesn't need a key.
 
-The renewals repository (`REPOSITORY_AUTH_RENEWALS`) needs `create(correlationId, { id, userId, hash, expiresAt })`, `fetch(correlationId, id)` and `delete(correlationId, id)`, which answers whether it deleted (so two renewals with one key can't both succeed). Give `expiresAt` a TTL index so the store drops expired keys itself. It also uses the users repository and the accounts service.
+The renewals repository (`REPOSITORY_AUTH_RENEWALS`) needs `create(correlationId, record)`, which stores the record as given: `{ id, userId, hash, expiresAt, family }` for a key, with `used`, `usedAt`, `successor`, `clientHash` and `retired` once it is used, and a revoked sign-in is a record marked `revoked`. It also needs `fetch(correlationId, id)` and `delete(correlationId, id)`, which answers whether it deleted (so two renewals with one key can't both succeed). Give `expiresAt` a TTL index so the store drops expired keys itself. It also uses the users repository and the accounts service.
+
+### The renewal cookie
+
+A browser should hold the key as an HttpOnly cookie, so the page's script never sees it. `renewals/cookie.js` (`RenewalCookie`) builds and reads that cookie without tying the library to a framework; the app's routes set its `Set-Cookie` header and hand it the request's `Cookie` header:
+
+```js
+import RenewalCookie from '@thzero/library_server_auth_providers/renewals/cookie.js';
+
+const cookie = new RenewalCookie(config, '/api/v1/users/renewal');
+
+// A sign-in or renewal: the key moves from the answer into the cookie.
+const { renewal, ...results } = response.results;
+reply.header('Set-Cookie', cookie.serialize(renewal, results.renewalExpiresAt));
+
+// A renewal or sign-out: the key the browser sent.
+const renewal = cookie.read(request.headers.cookie);
+
+// Sign-out.
+reply.header('Set-Cookie', cookie.clear());
+
+// Refuse anything but JSON.
+if (!RenewalCookie.isJson(request.headers['content-type'])) ...
+```
+
+The cookie is `HttpOnly`, `Secure`, `SameSite=Strict`, kept until the key expires (`Max-Age`), and sent only to the path given: put the renew and sign-out routes under one path (`/users/renewal` and `/users/renewal/signOut`, say) and give that. `SameSite=Strict` keeps the browser from sending it from another site, which is the CSRF defense; requiring JSON (`isJson`) adds that a page on another origin can't post to the routes without a CORS preflight the server allows. Strict works for a web client served from the auth server's origin, or from another port of the same host (same site). It doesn't for a web client on another site; there the auth server should move to the web client's site rather than relax the cookie.
+
+```json
+"auth": {
+	"renewal": {
+		"days": 30,
+		"graceSeconds": 120,
+		"cookie": {
+			"name": "renewal",
+			"path": "/api/v1/users/renewal",
+			"sameSite": "Strict",
+			"secure": true
+		}
+	}
+}
+```
+
+Every `cookie` setting is optional. `name` is `renewal` by default; cookies don't keep ports apart, so two apps on one host (a dev machine) need a name each. `path` overrides the path the routes give, for a proxy that serves them under another one. `sameSite` is `Strict` or `Lax`. `secure` is `false` only for a dev server on plain http.
 
 ## Requirements
 
@@ -134,7 +178,7 @@ The token is checked against Google's published certificates, the way Firebase d
 }
 ```
 
-`returnUrl` must be the client page Steam returns to, the `openid.return_to` the client sent. The answer is checked field by field, then with Steam itself (`check_authentication`). Answers older than five minutes, or already used, are refused; used answers are remembered in memory, so the replay check covers one server instance.
+`returnUrl` must be the client page Steam returns to, the `openid.return_to` the client sent. The client appends a `state` parameter (32 hex characters) to it, which binds the answer to the browser that started the sign-in; `return_to` must be `returnUrl` alone or with only that parameter added. The answer is checked field by field, then with Steam itself (`check_authentication`). Answers older than five minutes, or already used, are refused; used answers are remembered in memory, so the replay check covers one server instance.
 
 ## Tests
 
