@@ -20,6 +20,7 @@ export default [
 				fetch: 'readonly',
 				URL: 'readonly',
 				URLSearchParams: 'readonly',
+				AbortSignal: 'readonly',
 				structuredClone: 'readonly'
 			}
 		},
@@ -60,7 +61,7 @@ export default [
 	{
 		files: ['test/**/*.js'],
 		languageOptions: {
-			globals: { process: 'readonly', console: 'readonly', setTimeout: 'readonly' }
+			globals: { process: 'readonly', console: 'readonly', setTimeout: 'readonly', setImmediate: 'readonly', AbortSignal: 'readonly' }
 		}
 	}
 ];

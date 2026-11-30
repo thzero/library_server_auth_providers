@@ -64,3 +64,47 @@ describe('SteamOpenIdService', () => {
 		assert.equal((await service.verify('c', answer({ 'openid.op_endpoint': 'https://evil.example/', 'openid.response_nonce': nonce('c') }))).success, false);
 	});
 });
+
+describe('SteamOpenIdService nonces', () => {
+	it('does not record a nonce Steam refused, so the real answer still works', async () => {
+		const shared = nonce('forged');
+		valid = false;
+		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': shared }))).success, false);
+		assert.equal(service._nonces.size, 0);
+		valid = true;
+		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': shared }))).success, true);
+	});
+
+	it('does not record a nonce when asking Steam fails', async () => {
+		globalThis.fetch = async () => { throw new Error('network down'); };
+		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': nonce('down') }))).success, false);
+		assert.equal(service._nonces.size, 0);
+		assert.equal(service._noncesPending.size, 0);
+	});
+
+	it('refuses a nonce that is still being checked', async () => {
+		let release;
+		globalThis.fetch = () => new Promise(resolve => { release = () => resolve({ ok: true, text: async () => 'is_valid:true\n' }); });
+		const same = answer({ 'openid.response_nonce': nonce('race') });
+		const first = service.verify('c', same);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal((await service.verify('c', same)).success, false);
+		release();
+		assert.equal((await first).success, true);
+	});
+
+	it('refuses new sign-ins while the record is full, rather than forgetting a nonce', async () => {
+		service._noncesMax = 2;
+		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': nonce('one') }))).success, true);
+		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': nonce('two') }))).success, true);
+		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': nonce('three') }))).success, false);
+		assert.equal(service._nonces.size, 2);
+	});
+
+	it('gives the request to Steam a timeout', async () => {
+		let signal = null;
+		globalThis.fetch = async (url, options) => { signal = options.signal; return { ok: true, text: async () => 'is_valid:true\n' }; };
+		await service.verify('c', answer({ 'openid.response_nonce': nonce('timeout') }));
+		assert.ok(signal instanceof AbortSignal);
+	});
+});

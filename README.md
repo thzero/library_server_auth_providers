@@ -32,7 +32,7 @@ A user records its sign-ins in `logins` (`[ { type, id } ]`); a user whose ident
 | `mergeLinked(correlationId, user, identity, created)` | Folds an account linked to the same sign-in into `user`, for a sign-in that always lands on its own account. |
 | `currentUser(correlationId, user)` | Follows `mergedInto`, so a token issued before a merge still reaches the survivor. |
 
-Merge tickets are short-lived JWTs signed with the login token's keys (config `auth.jwt`), with a `typ`, so a token check that refuses typed tokens never takes one as a login. A provider's answer can be single use (Steam's is), so the merge uses the ticket instead of the answer.
+Merge tickets are short-lived JWTs with a `typ`. Set `auth.jwt.ticket` (`algorithm`, `privateKey`, `publicKey`) to sign them with their own key pair, so a ticket can never verify as a login token. Without it they are signed with the login token's keys (config `auth.jwt`), and the app's token check must refuse any token that carries a `typ`. A provider's answer can be single use (Steam's is), so the merge uses the ticket instead of the answer.
 
 The app subclasses `AccountsService` for its rules:
 

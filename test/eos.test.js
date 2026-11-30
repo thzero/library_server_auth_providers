@@ -106,3 +106,39 @@ describe('EosIdTokenService', () => {
 		assert.equal(fetches, 0);
 	});
 });
+
+describe('EosIdTokenService key fetching', () => {
+	it('fetches at most once a minute for unknown key ids', async () => {
+		for (let i = 0; i < 5; i++)
+			assert.equal((await service.verify('c', token({}, { kid: `random-${i}` }))).success, false);
+		assert.equal(fetches, 1);
+	});
+
+	it('does not refetch on every request while Epic is failing', async () => {
+		globalThis.fetch = async () => { fetches++; return { ok: false, status: 503 }; };
+		for (let i = 0; i < 5; i++)
+			assert.equal((await service.verify('c', token())).success, false);
+		assert.equal(fetches, 1);
+	});
+
+	it('shares one fetch between concurrent requests', async () => {
+		const results = await Promise.all([ 1, 2, 3, 4 ].map(() => service.verify('c', token())));
+		assert.ok(results.every(r => r.success));
+		assert.equal(fetches, 1);
+	});
+
+	it('fetches again once a minute has passed', async () => {
+		await service.verify('c', token({}, { kid: 'unknown' }));
+		service._fetchAttemptedAt -= 61 * 1000;
+		await service.verify('c', token({}, { kid: 'unknown' }));
+		assert.equal(fetches, 2);
+	});
+
+	it('gives the fetch a timeout', async () => {
+		let signal = null;
+		const inner = globalThis.fetch;
+		globalThis.fetch = async (url, options) => { signal = options.signal; return inner(url, options); };
+		await service.verify('c', token());
+		assert.ok(signal instanceof AbortSignal);
+	});
+});
