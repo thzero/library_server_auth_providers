@@ -163,6 +163,19 @@ describe('AccountsService.link', () => {
 		assert.equal(jwt.decode(ticket).typ, 'link');
 	});
 
+	it('signs tickets with auth.jwt.ticket when it is set, so they do not verify as login tokens', async () => {
+		const ticketKeys = generateKeyPairSync('ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+		service = setup(GameAccountsService, { ...config, 'auth.jwt.ticket.algorithm': 'ES256', 'auth.jwt.ticket.privateKey': ticketKeys.privateKey, 'auth.jwt.ticket.publicKey': ticketKeys.publicKey });
+		service._repositoryUsers = repository;
+		service._verifyProof = async (correlationId, request) => ({ success: true, results: { externalType: request.type, externalId: request.id } });
+		add({ id: 'g1', logins: [] });
+		add({ id: 'g2', logins: [ { type: 'steam', id: 's1' } ] });
+		const { ticket } = (await service.link('c', users.get('g1'), proof('steam', 's1'))).results;
+		assert.throws(() => jwt.verify(ticket, publicKey, { algorithms: [ 'RS256' ] }));
+		assert.equal(jwt.verify(ticket, ticketKeys.publicKey, { algorithms: [ 'ES256' ] }).typ, 'link');
+		assert.equal((await service.linkConfirm('c', users.get('g1'), { ticket })).success, true);
+	});
+
 	it('does not store the plan a fetched user carries', async () => {
 		add({ id: 'g1', logins: [] });
 		await service.link('c', { ...users.get('g1'), plan: { name: 'basic' } }, proof('steam', 's9'));

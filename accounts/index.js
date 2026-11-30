@@ -308,15 +308,17 @@ class AccountsService extends Service {
 		return stored;
 	}
 
-	// The keys tickets are signed with: the login token's (config auth.jwt).
+	// The keys tickets are signed with: config auth.jwt.ticket when it has a privateKey, so a
+	// ticket can never verify as a login token, otherwise the login token's (config auth.jwt).
 	_ticketKeys() {
-		const algorithm = this._config.get('auth.jwt.algorithm');
+		const base = this._config.get('auth.jwt.ticket.privateKey') ? 'auth.jwt.ticket' : 'auth.jwt';
+		const algorithm = this._config.get(`${base}.algorithm`) ?? this._config.get('auth.jwt.algorithm');
 		if (!ALLOWED_ALGORITHMS.includes(algorithm))
-			throw Error(`auth.jwt.algorithm must be one of ${ALLOWED_ALGORITHMS.join(', ')}.`);
+			throw Error(`${base}.algorithm must be one of ${ALLOWED_ALGORITHMS.join(', ')}.`);
 		return {
 			algorithm,
-			privateKey: String(this._config.get('auth.jwt.privateKey') ?? '').replace(/\\n/g, '\n'),
-			publicKey: String(this._config.get('auth.jwt.publicKey') ?? '').replace(/\\n/g, '\n')
+			privateKey: String(this._config.get(`${base}.privateKey`) ?? '').replace(/\\n/g, '\n'),
+			publicKey: String(this._config.get(`${base}.publicKey`) ?? '').replace(/\\n/g, '\n')
 		};
 	}
 

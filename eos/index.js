@@ -10,6 +10,7 @@ const DEFAULT_ISSUER_PREFIX = 'https://api.epicgames.dev';
 // How long fetched keys are kept, and the least time between fetches for an unknown key id.
 const JWKS_TTL_MS = 60 * 60 * 1000;
 const JWKS_REFETCH_MIN_MS = 60 * 1000;
+const JWKS_TIMEOUT_MS = 10 * 1000;
 // An EOS Product User Id: 32 hex characters.
 const PUID = /^[0-9a-f]{32}$/;
 
@@ -27,6 +28,8 @@ class EosIdTokenService extends Service {
 		// kid -> KeyObject
 		this._keys = new Map();
 		this._fetchedAt = 0;
+		this._fetchAttemptedAt = 0;
+		this._fetchPending = null;
 	}
 
 	// Returns { puid, externalType, externalId, platform } for a valid [idToken].
@@ -68,17 +71,35 @@ class EosIdTokenService extends Service {
 		}
 	}
 
+	// Fetches when the keys are stale or the key id is unknown, but at most once a minute whether or
+	// not the last fetch worked, and one fetch at a time: requests that arrive while one runs wait
+	// for it.
 	async _key(kid) {
-		const stale = (Date.now() - this._fetchedAt) > JWKS_TTL_MS;
-		const unknown = !this._keys.has(kid) && ((Date.now() - this._fetchedAt) > JWKS_REFETCH_MIN_MS);
-		if (stale || unknown)
-			await this._fetchKeys();
+		if (this._fetchPending)
+			await this._fetchPending;
+
+		const now = Date.now();
+		const stale = (now - this._fetchedAt) > JWKS_TTL_MS;
+		const unknown = !this._keys.has(kid);
+		const recent = (now - this._fetchAttemptedAt) < JWKS_REFETCH_MIN_MS;
+		if ((stale || unknown) && !recent)
+			await this._fetchKeysShared();
 		return this._keys.get(kid) ?? null;
+	}
+
+	_fetchKeysShared() {
+		if (!this._fetchPending) {
+			this._fetchAttemptedAt = Date.now();
+			this._fetchPending = this._fetchKeys().finally(() => {
+				this._fetchPending = null;
+			});
+		}
+		return this._fetchPending;
 	}
 
 	async _fetchKeys() {
 		const url = String(this._config.get('eos.jwksUrl') ?? DEFAULT_JWKS_URL);
-		const response = await fetch(url);
+		const response = await fetch(url, { signal: AbortSignal.timeout(JWKS_TIMEOUT_MS) });
 		if (!response.ok)
 			throw Error(`Fetching EOS keys failed: HTTP ${response.status}`);
 		const body = await response.json();
