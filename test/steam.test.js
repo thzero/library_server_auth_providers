@@ -63,6 +63,32 @@ describe('SteamOpenIdService', () => {
 		assert.equal((await service.verify('c', answer({ 'openid.response_nonce': '2020-01-01T00:00:00Zold' }))).success, false);
 		assert.equal((await service.verify('c', answer({ 'openid.op_endpoint': 'https://evil.example/', 'openid.response_nonce': nonce('c') }))).success, false);
 	});
+
+	it('accepts the return url with the browser\'s state', async () => {
+		const returnTo = `${RETURN}?state=0123456789abcdef0123456789abcdef`;
+		assert.equal((await service.verify('c', answer({ 'openid.return_to': returnTo, 'openid.response_nonce': nonce('state') }))).success, true);
+	});
+
+	it('refuses a return url with anything else added', async () => {
+		const state = '0123456789abcdef0123456789abcdef';
+		const refused = [
+			`${RETURN}?state=${state}&x=1`,
+			`${RETURN}?x=1&state=${state}`,
+			`${RETURN}?state=short`,
+			`${RETURN}?other=${state}`,
+			`${RETURN}/x?state=${state}`,
+			`${RETURN}#state=${state}`
+		];
+		for (const [ index, returnTo ] of refused.entries())
+			assert.equal((await service.verify('c', answer({ 'openid.return_to': returnTo, 'openid.response_nonce': nonce(`extra${index}`) }))).success, false, returnTo);
+	});
+
+	it('appends the state with & when the return url has a query', async () => {
+		service = setup(SteamOpenIdService, { 'steam.returnUrl': `${RETURN}?app=1` });
+		const state = '0123456789abcdef0123456789abcdef';
+		assert.equal((await service.verify('c', answer({ 'openid.return_to': `${RETURN}?app=1&state=${state}`, 'openid.response_nonce': nonce('query') }))).success, true);
+		assert.equal((await service.verify('c', answer({ 'openid.return_to': `${RETURN}?app=1?state=${state}`, 'openid.response_nonce': nonce('query2') }))).success, false);
+	});
 });
 
 describe('SteamOpenIdService nonces', () => {

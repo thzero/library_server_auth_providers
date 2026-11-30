@@ -10,6 +10,8 @@ const CLAIMED_ID = /^https:\/\/steamcommunity\.com\/openid\/id\/(\d{17})$/;
 const NONCE_MAX_AGE_MS = 5 * 60 * 1000;
 const NONCES_MAX = 10000;
 const STEAM_TIMEOUT_MS = 10 * 1000;
+const STATE = /^[0-9a-f]{32}$/;
+const STATE_PARAM = 'state';
 
 // Checks a "Sign in through Steam" answer: Steam's OpenID 2.0 sign-in. The browser
 // client sends the player to Steam's sign-in page with openid.return_to set to its own callback
@@ -43,7 +45,7 @@ class SteamOpenIdService extends Service {
 				return this._error('SteamOpenIdService', 'verify', 'Not a Steam sign-in answer.', null, null, null, correlationId);
 			if (params['openid.op_endpoint'] !== STEAM_LOGIN)
 				return this._error('SteamOpenIdService', 'verify', 'The answer is not from Steam.', null, null, null, correlationId);
-			if (params['openid.return_to'] !== returnUrl)
+			if (!this._returnToMatches(String(params['openid.return_to'] ?? ''), returnUrl))
 				return this._error('SteamOpenIdService', 'verify', 'The answer was for another site.', null, null, null, correlationId);
 
 			const claimedId = String(params['openid.claimed_id'] ?? '');
@@ -127,6 +129,17 @@ class SteamOpenIdService extends Service {
 
 	async _nonceRelease(nonce) {
 		this._noncesPending.delete(nonce);
+	}
+
+	// The configured return url, alone or with the browser's state appended
+	// (@thzero/library_client_auth_providers binds the answer to the browser that started it).
+	_returnToMatches(returnTo, returnUrl) {
+		if (returnTo === returnUrl)
+			return true;
+		const prefix = `${returnUrl}${returnUrl.includes('?') ? '&' : '?'}${STATE_PARAM}=`;
+		if (!returnTo.startsWith(prefix))
+			return false;
+		return STATE.test(returnTo.slice(prefix.length));
 	}
 }
 
