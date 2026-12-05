@@ -149,6 +149,8 @@ Each service reads its own section of the server's config.
 
 `redirectUrl` must be the client page Discord returns to, exactly as registered under the application's OAuth2 redirects. The code is exchanged with the client secret, which never leaves the server, and must have been granted the `identify` scope.
 
+The client sends a PKCE (S256) code challenge to Discord and posts its `codeVerifier` with the code. The app's Discord sign-in route passes it on: `verify(correlationId, request.code, request.codeVerifier)`; `AccountsService.link` already does. Without a verifier the code is exchanged as before, for clients without PKCE.
+
 ### EOS
 
 ```json

@@ -81,7 +81,8 @@ class AccountsService extends Service {
 	static MergeHopsMax = 10;
 
 	// Links another sign-in to the signed-in [user]. [request] is the sign-in's proof:
-	// { type: 'steam', params }, { type: 'firebase', idToken } or { type: 'discord', code }.
+	// { type: 'steam', params }, { type: 'firebase', idToken } or { type: 'discord', code,
+	// codeVerifier (when the client used PKCE) }.
 	// Answers { status: 'linked', account }, or { status: 'conflict', ticket, ...details } when that
 	// sign-in already has its own account; linkConfirm merges them with the ticket.
 	async link(correlationId, user, request) {
@@ -330,10 +331,10 @@ class AccountsService extends Service {
 	}
 
 	// Checks a sign-in proof with its provider: { type: 'steam', params }, { type: 'firebase',
-	// idToken } or { type: 'discord', code }.
+	// idToken } or { type: 'discord', code, codeVerifier }.
 	async _verifyProof(correlationId, request) {
 		if ((request?.type === Constants.LoginTypes.Discord) && this._serviceDiscord)
-			return await this._serviceDiscord.verify(correlationId, request.code);
+			return await this._serviceDiscord.verify(correlationId, request.code, request.codeVerifier ?? null);
 		if ((request?.type === Constants.LoginTypes.Firebase) && this._serviceFirebase)
 			return await this._serviceFirebase.verify(correlationId, request.idToken);
 		if ((request?.type === Constants.LoginTypes.Steam) && this._serviceSteam)

@@ -263,6 +263,20 @@ describe('AccountsService merge ordering', () => {
 	});
 });
 
+describe('AccountsService._verifyProof', () => {
+	it('passes the code and code verifier of a Discord proof to the Discord service', async () => {
+		const calls = [];
+		service = setup(GameAccountsService, config);
+		service._serviceDiscord = { verify: async (...args) => {
+			calls.push(args);
+			return { success: true, results: { externalType: 'discord', externalId: 'd1' } };
+		} };
+		await service._verifyProof('c', { type: 'discord', code: 'code', codeVerifier: 'verifier' });
+		await service._verifyProof('c', { type: 'discord', code: 'code' });
+		assert.deepEqual(calls, [ [ 'c', 'code', 'verifier' ], [ 'c', 'code', null ] ]);
+	});
+});
+
 describe('AccountsService.currentUser', () => {
 	it('follows a chain of merges to the end', async () => {
 		add({ id: 'a', mergedInto: 'b' });

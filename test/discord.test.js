@@ -48,6 +48,29 @@ describe('DiscordOAuthService', () => {
 		assert.equal(sent.redirect_uri, config['discord.redirectUrl']);
 	});
 
+	it('sends a PKCE code verifier with the exchange', async () => {
+		const verifier = 'a'.repeat(43);
+		const response = await service.verify('c', 'code', verifier);
+		assert.equal(response.success, true);
+		assert.equal(sent.code_verifier, verifier);
+	});
+
+	it('exchanges without a code verifier for a client that sent none', async () => {
+		for (const verifier of [ undefined, null, '' ]) {
+			sent = null;
+			assert.equal((await service.verify('c', 'code', verifier)).success, true);
+			assert.equal('code_verifier' in sent, false);
+		}
+	});
+
+	it('refuses a code verifier PKCE does not allow, without asking Discord', async () => {
+		for (const verifier of [ 'short', 'a'.repeat(129), `${'a'.repeat(42)}+`, 42, {} ]) {
+			sent = null;
+			assert.equal((await service.verify('c', 'code', verifier)).success, false);
+			assert.equal(sent, null);
+		}
+	});
+
 	it('refuses a code Discord refuses', async () => {
 		token = { ok: false, body: { error: 'invalid_grant' } };
 		assert.equal((await service.verify('c', 'code')).success, false);
