@@ -63,9 +63,17 @@ const found = (correlationId, results) => ({ success: !!results, results: result
 const repository = {
 	fetch: async (correlationId, id) => found(correlationId, users.get(id)),
 	fetchByLogin: async (correlationId, type, id, excludeId) => found(correlationId, [ ...users.values() ].find((user) => matches(user, type, id, excludeId))),
-	updateFromExternal: async (correlationId, id, user) => {
-		users.set(id, structuredClone(user));
-		return found(correlationId, user);
+	updateFromExternal: async (correlationId, id, user, fields) => {
+		const stored = users.get(id);
+		const saved = (stored && Array.isArray(fields)) ? { ...stored } : structuredClone(user);
+		if (stored && Array.isArray(fields)) {
+			for (const field of fields) {
+				if (user[field] !== undefined)
+					saved[field] = structuredClone(user[field]);
+			}
+		}
+		users.set(id, saved);
+		return found(correlationId, saved);
 	}
 };
 
@@ -294,5 +302,59 @@ describe('AccountsService.currentUser', () => {
 	it('refuses a chain that ends in a missing account', async () => {
 		add({ id: 'a', mergedInto: 'gone' });
 		assert.equal((await service.currentUser('c', users.get('a'))).success, false);
+	});
+});
+
+describe('AccountsService saves', () => {
+	it('only what it changes, so what another service wrote meanwhile is kept', async () => {
+		add({ id: 'g1', name: 'Old', logins: [ { type: 'firebase', id: 'f1' } ] });
+		add({ id: 'g2', name: 'Other', logins: [ { type: 'steam', id: 's1' } ] });
+		const user = structuredClone(users.get('g1'));
+		const { ticket } = (await service.link('c', user, proof('steam', 's1'))).results;
+		// Another service renames both accounts after this one read them.
+		users.get('g1').name = 'New';
+		users.get('g2').name = 'Changed';
+		assert.equal((await service.linkConfirm('c', user, { ticket })).success, true);
+		assert.equal(users.get('g1').name, 'New');
+		assert.equal(users.get('g2').name, 'Changed');
+		assert.equal(users.get('g2').mergedInto, 'g1');
+
+		users.get('g1').name = 'Newer';
+		await service.link('c', user, proof('discord', 'd9'));
+		assert.equal(users.get('g1').name, 'Newer');
+		await service.unlink('c', user, { type: 'discord', id: 'd9' });
+		assert.equal(users.get('g1').name, 'Newer');
+	});
+
+	it('signs a ticket with the login keys when the config has no auth.jwt.ticket at all', async () => {
+		// As node-config does: an unknown key throws unless a default is given.
+		service._config = { get: (key, defaultValue) => {
+			if (key in config)
+				return config[key];
+			if (defaultValue !== undefined)
+				return defaultValue;
+			throw Error(`Configuration property "${key}" is not defined`);
+		} };
+		add({ id: 'g1', logins: [ { type: 'firebase', id: 'f1' } ] });
+		add({ id: 'g2', logins: [ { type: 'steam', id: 's1' } ] });
+		const conflict = await service.link('c', users.get('g1'), proof('steam', 's1'));
+		assert.equal(conflict.results.status, 'conflict');
+		assert.equal((await service.linkConfirm('c', users.get('g1'), { ticket: conflict.results.ticket })).success, true);
+	});
+
+	it('answers a failed lookup as a failure, not as nobody found', async () => {
+		add({ id: 'g1', logins: [ { type: 'firebase', id: 'f1' } ] });
+		const fetchByLogin = repository.fetchByLogin;
+		repository.fetchByLogin = async (correlationId) => ({ success: false, results: null, err: Error('down'), correlationId });
+		try {
+			const count = users.size;
+			assert.equal((await service.signInWith('c', { externalType: 'firebase', externalId: 'f1' })).success, false);
+			assert.equal(users.size, count);
+			assert.equal((await service.link('c', users.get('g1'), proof('steam', 's1'))).success, false);
+			assert.deepEqual(users.get('g1').logins, [ { type: 'firebase', id: 'f1' } ]);
+		}
+		finally {
+			repository.fetchByLogin = fetchByLogin;
+		}
 	});
 });
