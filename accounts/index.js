@@ -24,7 +24,8 @@ const ALLOWED_ALGORITHMS = [ 'RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512
 // currentUser follows mergedInto, so a token issued before the merge still reaches the survivor.
 //
 // Needs the users repository (REPOSITORY_USERS) to have fetch(correlationId, id),
-// updateFromExternal(correlationId, id, user) (saves the whole user, creating it when new) and
+// updateFromExternal(correlationId, id, user, fields) (saves only [fields] of a stored user, so
+// what another service changed meanwhile is kept, and the whole user when it is new) and
 // fetchByLogin(correlationId, type, id, excludeId), which never answers a retired user: as
 // @thzero/library_server_repository_mongo's BaseUserMongoRepository has them. And the provider
 // services (SERVICE_AUTH_DISCORD, _FIREBASE, _STEAM) for the proofs it checks.
@@ -80,6 +81,10 @@ class AccountsService extends Service {
 
 	static MergeHopsMax = 10;
 
+	// What a merge changes on the survivor (_mergeInto). An app whose _mergeInto changes more
+	// names those fields too.
+	static MergeFields = [ 'logins', 'roles', 'planId', 'claims', 'mergedIds' ];
+
 	// Links another sign-in to the signed-in [user]. [request] is the sign-in's proof:
 	// { type: 'steam', params }, { type: 'firebase', idToken } or { type: 'discord', code,
 	// codeVerifier (when the client used PKCE) }.
@@ -94,6 +99,8 @@ class AccountsService extends Service {
 			const identity = proofResponse.results;
 
 			const other = await this._repositoryUsers.fetchByLogin(correlationId, identity.externalType, identity.externalId, user.id);
+			if (this._lookupFailed(other))
+				return other;
 			if (this._hasSucceeded(other) && other.results) {
 				const ticket = this._signTicket('link', {
 					userId: user.id,
@@ -107,7 +114,7 @@ class AccountsService extends Service {
 			}
 
 			user.logins = this._addLogin(user.logins, identity.externalType, identity.externalId);
-			const updateResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user);
+			const updateResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user, [ 'logins' ]);
 			if (this._hasFailed(updateResponse))
 				return updateResponse;
 			return this._successResponse({ status: 'linked', account: this._accountView(updateResponse.results) }, correlationId);
@@ -144,7 +151,7 @@ class AccountsService extends Service {
 			this._mergeInto(survivor, retired, false);
 			survivor.logins = this._addLogin(survivor.logins, payload.type, payload.id);
 
-			const survivorResponse = await this._repositoryUsers.updateFromExternal(correlationId, survivor.id, survivor);
+			const survivorResponse = await this._repositoryUsers.updateFromExternal(correlationId, survivor.id, survivor, this.constructor.MergeFields);
 			if (this._hasFailed(survivorResponse))
 				return survivorResponse;
 			const response = await this._retire(correlationId, survivor, retired);
@@ -167,12 +174,14 @@ class AccountsService extends Service {
 			return this._success(correlationId);
 
 		const linked = await this._repositoryUsers.fetchByLogin(correlationId, identity.externalType, identity.externalId, user.id);
+		if (this._lookupFailed(linked))
+			return linked;
 		if (!this._hasSucceeded(linked) || !linked.results)
 			return this._success(correlationId);
 		const other = this._storedUser(linked.results);
 
 		this._mergeInto(user, other, created);
-		const userResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user);
+		const userResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user, this.constructor.MergeFields);
 		if (this._hasFailed(userResponse))
 			return userResponse;
 		return await this._retire(correlationId, user, other);
@@ -184,13 +193,16 @@ class AccountsService extends Service {
 		try {
 			let user = null;
 			const existing = await this._repositoryUsers.fetchByLogin(correlationId, identity.externalType, identity.externalId);
+			// A lookup that failed is not "no such user": a second user for this sign-in must not be made.
+			if (this._lookupFailed(existing))
+				return existing;
 			if (this._hasSucceeded(existing) && existing.results)
 				user = this._storedUser(existing.results);
 			if (!user)
 				user = await this._newUser(correlationId, identity);
 			user.logins = this._addLogin(user.logins, identity.externalType, identity.externalId);
 
-			const updateResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user);
+			const updateResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user, [ 'logins' ]);
 			if (this._hasFailed(updateResponse))
 				return updateResponse;
 			return await this._signIn(correlationId, updateResponse.results, identity);
@@ -217,7 +229,7 @@ class AccountsService extends Service {
 				return this._error('AccountsService', 'unlink', 'This is the only sign-in for the account, so it stays linked.', null, null, null, correlationId);
 
 			user.logins = logins.filter(item => item !== login);
-			const updateResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user);
+			const updateResponse = await this._repositoryUsers.updateFromExternal(correlationId, user.id, user, [ 'logins' ]);
 			if (this._hasFailed(updateResponse))
 				return updateResponse;
 			return this._successResponse({ account: this._accountView(updateResponse.results) }, correlationId);
@@ -260,6 +272,12 @@ class AccountsService extends Service {
 		return {};
 	}
 
+	// Whether a users repository lookup failed, as against finding nobody: both answer success
+	// false, and only a failure carries an error or a message.
+	_lookupFailed(response) {
+		return !response || (!response.success && !!(response.err || response.message || response.errors));
+	}
+
 	// Whether [user] is a primary account: one that survives a merge.
 	_isPrimary(user) {
 		return false;
@@ -293,7 +311,7 @@ class AccountsService extends Service {
 	async _retire(correlationId, survivor, retired) {
 		retired.logins = [];
 		retired.mergedInto = survivor.id;
-		return await this._repositoryUsers.updateFromExternal(correlationId, retired.id, retired);
+		return await this._repositoryUsers.updateFromExternal(correlationId, retired.id, retired, [ 'logins', 'mergedInto' ]);
 	}
 
 	// The app's login token for [user]: { token, user }.
@@ -312,14 +330,14 @@ class AccountsService extends Service {
 	// The keys tickets are signed with: config auth.jwt.ticket when it has a privateKey, so a
 	// ticket can never verify as a login token, otherwise the login token's (config auth.jwt).
 	_ticketKeys() {
-		const base = this._config.get('auth.jwt.ticket.privateKey') ? 'auth.jwt.ticket' : 'auth.jwt';
-		const algorithm = this._config.get(`${base}.algorithm`) ?? this._config.get('auth.jwt.algorithm');
+		const base = this._config.get('auth.jwt.ticket.privateKey', null) ? 'auth.jwt.ticket' : 'auth.jwt';
+		const algorithm = this._config.get(`${base}.algorithm`, null) ?? this._config.get('auth.jwt.algorithm');
 		if (!ALLOWED_ALGORITHMS.includes(algorithm))
 			throw Error(`${base}.algorithm must be one of ${ALLOWED_ALGORITHMS.join(', ')}.`);
 		return {
 			algorithm,
-			privateKey: String(this._config.get(`${base}.privateKey`) ?? '').replace(/\\n/g, '\n'),
-			publicKey: String(this._config.get(`${base}.publicKey`) ?? '').replace(/\\n/g, '\n')
+			privateKey: String(this._config.get(`${base}.privateKey`, null) ?? '').replace(/\\n/g, '\n'),
+			publicKey: String(this._config.get(`${base}.publicKey`, null) ?? '').replace(/\\n/g, '\n')
 		};
 	}
 
